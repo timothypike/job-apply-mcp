@@ -1,0 +1,27 @@
+# Credentials and tokens — never committed
+data/credentials.json
+data/token.json
+data/jobs.db
+data/job-*.txt
+data/test-job-*.txt
+data/hand-tailored.json
+data/cover-letters.json
+data/auth.log
+data/slack-pending-*.json
+
+# Built output
+applications/
+
+# Tailor cache (pulled fresh from GitHub on each run)
+tailor_cache/resume-data.json
+tailor_cache/resume-tailor.py
+
+# Python virtualenvs
+.venv/
+.venv-tailor/
+__pycache__/
+*.pyc
+*.pyo
+
+# macOS
+.DS_Store
