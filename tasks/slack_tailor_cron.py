@@ -1,44 +1,47 @@
 """
-Cron script: slack_tailor_cron.py
+Cron script: slack_tailor_cron.py  (Phase 1 — Slack intake only)
 
-Wakes every 15 minutes. Reads new messages from the job-queue Slack channel.
-For each unprocessed job URL/posting, runs the full tailor procedure and
-sends the finished files back to Slack as a thread reply.
+Wakes every 15 minutes. Reads new messages from #job-queue.
+For each new job link OR pasted job description:
+  1. If the message contains a URL, fetches the posting from that URL.
+     If not, and the message is 200+ chars, treats the message body as the posting.
+  2. Saves it to data/job-<id>.txt and records the job in jobs.db with status='pending'.
+  3. Replies in the Slack thread: "Got it, tailoring…"
+  4. Writes a handoff file: data/slack-pending-<id>.json
 
-Register with:
-  kirocrew cron add --schedule "*/15 * * * *" \
-    --script ~/.kiro/crew/workspace/job-apply-mcp/tasks/slack_tailor_cron.py:main \
-    --name "slack-job-tailor" \
-    --persistent-session false \
-    --minimal-context true \
-    --hide-in-chat true \
-    --secret SLACK_BOT_TOKEN
+Phase 2 (the AI tailoring) is done by the agent cron 'slack-tailor-agent'.
+It reads pending handoff files, runs the full TAILORING.md procedure, then
+uploads the finished files to Slack and marks the job 'tailored'.
 
-The SLACK_BOT_TOKEN secret is injected as ctx.secrets["SLACK_BOT_TOKEN"].
-SLACK_CHANNEL_NAME is read from ctx.env or defaults to "job-queue".
+Token setup (one-time):
+  echo "xoxb-your-token-here" > ~/.kiro/crew/crons/slack_token.txt
+  chmod 600 ~/.kiro/crew/crons/slack_token.txt
+
+SLACK_CHANNEL_NAME is read from ctx.message or defaults to "job-queue".
 """
 
 import json
 import os
 import re
-import shutil
 import sqlite3
-import subprocess
-import sys
-import tempfile
-import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
-HERE = Path(__file__).parent.parent  # job-apply-mcp/
+HERE = Path.home() / ".kiro" / "crew" / "workspace" / "job-apply-mcp"
 DB = HERE / "data" / "jobs.db"
-VENV_PY = HERE / ".venv-tailor" / "bin" / "python"
+TOKEN_FILE = Path(__file__).parent / "slack_token.txt"
 
 
 # ---------------------------------------------------------------------------
 # Slack helpers
 # ---------------------------------------------------------------------------
+
+def _load_token() -> str:
+    if TOKEN_FILE.exists():
+        return TOKEN_FILE.read_text().strip()
+    return ""
+
 
 def slack_get(token: str, method: str, params: dict) -> dict:
     url = f"https://slack.com/api/{method}?" + urllib.parse.urlencode(params)
@@ -58,30 +61,6 @@ def slack_post(token: str, method: str, payload: dict) -> dict:
         return json.loads(r.read())
 
 
-def slack_upload_file(token: str, channel_id: str, thread_ts: str, filepath: str, title: str) -> dict:
-    """Upload a file to Slack using files.getUploadURLExternal (new API)."""
-    fname = os.path.basename(filepath)
-    fsize = os.path.getsize(filepath)
-    # Step 1: get upload URL
-    resp = slack_get(token, "files.getUploadURLExternal", {"filename": fname, "length": fsize})
-    if not resp.get("ok"):
-        return resp
-    upload_url = resp["upload_url"]
-    file_id = resp["file_id"]
-    # Step 2: upload bytes
-    with open(filepath, "rb") as fh:
-        data = fh.read()
-    req = urllib.request.Request(upload_url, data=data, method="POST",
-                                  headers={"Content-Type": "application/octet-stream"})
-    urllib.request.urlopen(req, timeout=30)
-    # Step 3: complete upload
-    return slack_post(token, "files.completeUploadExternal", {
-        "files": [{"id": file_id, "title": title}],
-        "channel_id": channel_id,
-        "thread_ts": thread_ts,
-    })
-
-
 def slack_reply(token: str, channel_id: str, thread_ts: str, text: str) -> None:
     slack_post(token, "chat.postMessage", {
         "channel": channel_id,
@@ -98,8 +77,18 @@ def get_db():
     return sqlite3.connect(str(DB))
 
 
+def _ensure_slack_columns() -> None:
+    con = get_db()
+    cols = [r[1] for r in con.execute("PRAGMA table_info(jobs)")]
+    if "slack_ts" not in cols:
+        con.execute("ALTER TABLE jobs ADD COLUMN slack_ts TEXT")
+        con.execute("ALTER TABLE jobs ADD COLUMN slack_channel TEXT")
+        con.commit()
+    con.close()
+
+
 def seen_message(ts: str) -> bool:
-    """Return True if this Slack message timestamp was already processed."""
+    _ensure_slack_columns()
     con = get_db()
     row = con.execute("SELECT id FROM jobs WHERE slack_ts=?", (ts,)).fetchone()
     con.close()
@@ -107,41 +96,72 @@ def seen_message(ts: str) -> bool:
 
 
 def insert_job(url: str, company: str, title: str, slack_ts: str, channel_id: str) -> int:
+    """Insert a new job. url may be empty for pasted descriptions; use slack_ts as dedup key."""
     con = get_db()
-    # Add slack_ts column if missing (first run)
     cols = [r[1] for r in con.execute("PRAGMA table_info(jobs)")]
     if "slack_ts" not in cols:
         con.execute("ALTER TABLE jobs ADD COLUMN slack_ts TEXT")
         con.execute("ALTER TABLE jobs ADD COLUMN slack_channel TEXT")
         con.commit()
+
+    # For pasted descriptions (no URL), use a synthetic unique URL based on ts
+    effective_url = url if url else f"slack://{channel_id}/{slack_ts}"
+
     cur = con.execute(
-        "INSERT INTO jobs (url, company, title, status, slack_ts, slack_channel) VALUES (?,?,?,?,?,?)",
-        (url, company, title, "new", slack_ts, channel_id),
+        "INSERT OR IGNORE INTO jobs (url, company, title, status, slack_ts, slack_channel) VALUES (?,?,?,?,?,?)",
+        (effective_url, company, title, "pending", slack_ts, channel_id),
     )
     con.commit()
     jid = cur.lastrowid
+    if not jid:
+        # URL already exists; return its id
+        row = con.execute("SELECT id FROM jobs WHERE url=?", (effective_url,)).fetchone()
+        jid = row[0] if row else None
+        if jid:
+            con.execute(
+                "UPDATE jobs SET slack_ts=?, slack_channel=? WHERE id=? AND slack_ts IS NULL",
+                (slack_ts, channel_id, jid),
+            )
+            con.commit()
     con.close()
     return jid
-
-
-def mark_tailored(jid: int) -> None:
-    con = get_db()
-    con.execute("UPDATE jobs SET status='tailored' WHERE id=?", (jid,))
-    con.commit()
-    con.close()
 
 
 # ---------------------------------------------------------------------------
 # Posting fetch
 # ---------------------------------------------------------------------------
 
-def fetch_posting(url: str) -> str | None:
-    """Return the raw text of the posting page, or None if unreadable."""
+def fetch_posting(url: str):
+    # SmartRecruiters: use their public JSON API
+    sr = re.match(r"https://jobs\.smartrecruiters\.com/([^/]+)/(\d+)", url)
+    if sr:
+        try:
+            company_slug, job_id = sr.group(1), sr.group(2)
+            api = f"https://api.smartrecruiters.com/v1/companies/{company_slug}/postings/{job_id}"
+            req = urllib.request.Request(api, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                data = json.loads(r.read())
+            sections = data.get("jobAd", {}).get("sections", {})
+            parts = [
+                f"Title: {data.get('name', '')}",
+                f"Company: {data.get('company', {}).get('name', '')}",
+                f"Location: {data.get('location', {}).get('city', '')}",
+            ]
+            for key in ("jobDescription", "qualifications", "additionalInformation"):
+                html = sections.get(key, {}).get("text", "")
+                if html:
+                    text = re.sub(r"<[^>]+>", " ", html)
+                    text = re.sub(r"[ \t]+", " ", text).strip()
+                    parts.append(text)
+            result = "\n\n".join(p for p in parts if p)
+            return result if len(result) > 200 else None
+        except Exception:
+            pass
+
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=15) as r:
             raw = r.read().decode("utf-8", errors="replace")
-        # Very light HTML strip — remove tags, collapse whitespace
         text = re.sub(r"<[^>]+>", " ", raw)
         text = re.sub(r"[ \t]+", " ", text)
         text = re.sub(r"\n{3,}", "\n\n", text)
@@ -150,138 +170,195 @@ def fetch_posting(url: str) -> str | None:
         return None
 
 
-def extract_url(text: str) -> str | None:
+def extract_url(text: str):
+    # Slack wraps links as <url|display> -- strip the display part first
+    text = re.sub(r"<(https?://[^|>]+)\|[^>]*>", r"\1", text)
+    text = re.sub(r"<(https?://[^>]+)>", r"\1", text)
     m = re.search(r"https?://\S+", text)
     return m.group(0).rstrip(".,)>") if m else None
 
 
 # ---------------------------------------------------------------------------
-# Tailor via assistant task
-# ---------------------------------------------------------------------------
-
-def save_posting(jid: int, company: str, title: str, text: str) -> None:
-    path = HERE / "data" / f"job-{jid}.txt"
-    path.write_text(f"Company: {company}\nTitle: {title}\n\n{text}", encoding="utf-8")
-
-
-def run_build(jid: int) -> tuple[bool, str]:
-    """Run run_job.py for jid. Return (passed, output)."""
-    result = subprocess.run(
-        [str(VENV_PY), str(HERE / "run_job.py"), str(jid)],
-        capture_output=True, text=True, cwd=str(HERE)
-    )
-    output = result.stdout + result.stderr
-    fails = [l for l in output.splitlines() if l.startswith("FAIL")]
-    warns = [l for l in output.splitlines() if l.startswith("WARN") and "headline" not in l]
-    return (not fails and not warns), output
-
-
-def collect_output_files(company: str, jid: int) -> list[str]:
-    name = re.sub(r"[^A-Za-z0-9]+", "-", company).strip("-") + f"-{jid}"
-    dst = Path.home() / "Desktop" / "resumes" / name
-    if not dst.exists():
-        return []
-    return [str(dst / f) for f in sorted(dst.iterdir()) if f.suffix in (".docx", ".pdf")]
-
-
-# ---------------------------------------------------------------------------
-# Main entry point (called by cron)
+# Main entry point (Phase 1: intake only)
 # ---------------------------------------------------------------------------
 
 def main(ctx):
-    token = ctx.secrets.get("SLACK_BOT_TOKEN", "")
+    token = _load_token()
     if not token:
-        ctx.notify("slack-job-tailor: SLACK_BOT_TOKEN secret not set. Add it in cron settings.")
+        ctx.notify(
+            "slack-job-tailor: No token found. "
+            "Run: echo 'xoxb-...' > ~/.kiro/crew/crons/slack_token.txt"
+        )
         return
 
-    channel_name = getattr(ctx, "env", {}).get("SLACK_CHANNEL_NAME", "job-queue")
+    channel_name = (ctx.message or "").strip() or "job-queue"
 
-    # 1. Resolve channel ID
-    resp = slack_get(token, "conversations.list", {"types": "public_channel,private_channel", "limit": 200})
+    resp = slack_get(token, "conversations.list", {"types": "public_channel", "limit": 200})
     if not resp.get("ok"):
         ctx.notify(f"slack-job-tailor: Slack API error: {resp.get('error')}")
         return
-    channel_id = None
-    for ch in resp.get("channels", []):
-        if ch["name"] == channel_name:
-            channel_id = ch["id"]
-            break
+
+    channel_id = next(
+        (ch["id"] for ch in resp.get("channels", []) if ch["name"] == channel_name),
+        None,
+    )
     if not channel_id:
-        ctx.notify(f"slack-job-tailor: Channel #{channel_name} not found. Check SLACK_CHANNEL_NAME.")
+        ctx.notify(f"slack-job-tailor: Channel #{channel_name} not found.")
         return
 
-    # 2. Read recent messages (last 30 min to catch up after a missed wake)
+    import time
+    # Use the most recent processed slack_ts from jobs.db as the oldest boundary,
+    # falling back to 24 hours if the db is empty. This ensures messages posted
+    # while the cron was down (laptop closed, EC2 restart) are not missed.
+    try:
+        con = get_db()
+        row = con.execute(
+            "SELECT MAX(CAST(slack_ts AS REAL)) FROM jobs WHERE slack_ts IS NOT NULL"
+        ).fetchone()
+        con.close()
+        last_ts = row[0] if row and row[0] else 0
+        # Start just after the last processed message; fall back to 24 hours ago
+        oldest = str(last_ts + 0.000001) if last_ts else str(float(time.time()) - 86400)
+    except Exception:
+        oldest = str(float(time.time()) - 86400)
+
     history = slack_get(token, "conversations.history", {
         "channel": channel_id,
-        "oldest": str(float(__import__("time").time()) - 1800),
-        "limit": 20,
+        "oldest": oldest,
+        "limit": 50,
     })
-    messages = history.get("messages", [])
 
-    new_jobs = 0
-    for msg in messages:
+    queued = 0
+    errors = []
+    for msg in history.get("messages", []):
         ts = msg.get("ts", "")
         text = msg.get("text", "")
         if not text or seen_message(ts):
             continue
 
         url = extract_url(text)
-        if not url:
-            # Could be a pasted description — only process if it looks like a job posting
-            if len(text) < 200:
-                continue
-            posting_text = text
-            url = ""
-        else:
+        if url:
+            # URL mode: fetch the posting from the web
             posting_text = fetch_posting(url)
             if not posting_text:
                 slack_reply(token, channel_id, ts,
-                    "Could not read that posting — paste the full text and I'll tailor it.")
-                # Insert a placeholder so we don't retry this message
+                    "Could not read that posting — paste the full job description as a reply in this thread and I'll tailor it.")
+                # Mark as seen so we don't retry forever
                 insert_job(url, "unknown", "unknown", ts, channel_id)
                 continue
+        else:
+            # Pasted description mode: message body IS the posting
+            if len(text.strip()) < 200:
+                # Too short to be a job posting; skip silently
+                continue
+            posting_text = text
+            url = ""  # will be stored as slack://<channel>/<ts> by insert_job
 
-        # Light extraction of company + title from posting text
-        company_match = re.search(r"(?i)company[:\s]+(.+)", posting_text[:500])
-        title_match = re.search(r"(?i)(?:job title|position|role)[:\s]+(.+)", posting_text[:500])
+        # Extract company/title from posting header lines
+        company_match = re.search(r"(?i)^company:\s*(.+)", posting_text, re.MULTILINE)
+        title_match = re.search(r"(?i)^title:\s*(.+)", posting_text, re.MULTILINE)
         company = (company_match.group(1).strip()[:60] if company_match else "Company")
         title = (title_match.group(1).strip()[:80] if title_match else "Data Engineer")
 
         jid = insert_job(url, company, title, ts, channel_id)
-        save_posting(jid, company, title, posting_text)
+        if not jid:
+            errors.append(f"insert_job returned None for ts={ts}")
+            continue
 
-        # NOTE: hand_tailor.py requires hand-tailored.json and cover-letters.json to be
-        # pre-populated by the assistant (Kiro). The cron cannot do that step autonomously
-        # because it runs minimal-context. Instead, we notify Kiro to do the tailoring.
-        # Kiro completes steps 3-5 of TAILORING.md, then signals this script to build.
-        # For now we post a Slack message asking Kiro (via dashboard) to tailor job #<id>.
+        # Save posting text
+        posting_path = HERE / "data" / f"job-{jid}.txt"
+        posting_path.write_text(
+            f"Company: {company}\nTitle: {title}\n\n{posting_text}", encoding="utf-8"
+        )
+
+        # Write handoff file for the agent cron
+        handoff_path = HERE / "data" / f"slack-pending-{jid}.json"
+        handoff_path.write_text(json.dumps({
+            "jid": jid,
+            "url": url,
+            "company": company,
+            "title": title,
+            "channel_id": channel_id,
+            "thread_ts": ts,
+        }, indent=2), encoding="utf-8")
+
         slack_reply(token, channel_id, ts,
             f"Got it. Tailoring job #{jid} ({title} at {company}). "
-            f"I'll reply here with the files when done.\n"
-            f"_Kiro is working on it — check the dashboard if it takes more than 5 min._")
+            f"Files coming in a moment.")
+        queued += 1
 
-        # Kick off build (will only succeed if hand_tailor step was done by assistant)
-        passed, output = run_build(jid)
-        if passed:
-            files = collect_output_files(company, jid)
-            for fpath in files:
-                slack_upload_file(token, channel_id, ts, fpath, os.path.basename(fpath))
-            # Send summary
+    # --- Thread-reply scan: pick up pasted descriptions for JS-blocked URLs ---
+    # When the bot asked "paste the full text", the user replies in the thread.
+    # conversations.history only returns top-level messages, so we scan threads
+    # for jobs whose posting file is still unknown (company == "unknown").
+    con = get_db()
+    waiting = con.execute(
+        "SELECT id, slack_ts, slack_channel FROM jobs WHERE company='unknown' AND status='pending'"
+    ).fetchall()
+    con.close()
+
+    for jid, orig_ts, orig_channel in waiting:
+        if not orig_ts:
+            continue
+        replies = slack_get(token, "conversations.replies", {
+            "channel": orig_channel or channel_id,
+            "ts": orig_ts,
+            "limit": 20,
+        })
+        for reply in replies.get("messages", []):
+            reply_ts = reply.get("ts", "")
+            reply_text = reply.get("text", "").strip()
+            # Skip the original message and bot messages
+            if reply_ts == orig_ts:
+                continue
+            if reply.get("bot_id"):
+                continue
+            if len(reply_text) < 200:
+                continue
+            # This looks like a pasted description
+            company_match = re.search(r"(?i)^company:\s*(.+)", reply_text, re.MULTILINE)
+            title_match = re.search(r"(?i)^(?:title|job title|position|role):\s*(.+)", reply_text, re.MULTILINE)
+            # Also try to extract from first lines if no explicit labels
+            if not company_match:
+                company_match = re.search(r"(?i)\bat\s+([A-Z][A-Za-z0-9 &,.-]{2,40})", reply_text[:300])
+            company = (company_match.group(1).strip()[:60] if company_match else "Company")
+            title_raw = title_match.group(1).strip()[:80] if title_match else "Data Engineer"
+
+            # Update the job row with real company/title
             con = get_db()
-            gaps_row = con.execute("SELECT notes FROM jobs WHERE id=?", (jid,)).fetchone()
+            con.execute(
+                "UPDATE jobs SET company=?, title=?, status='pending' WHERE id=?",
+                (company, title_raw, jid),
+            )
+            con.commit()
             con.close()
-            gaps_text = gaps_row[0] if gaps_row and gaps_row[0] else "none"
-            slack_reply(token, channel_id, ts,
-                f"*#{jid} {company} — {title}*\n"
-                f"Files attached (resume + cover letter, docx + pdf).\n"
-                f"Gaps: {gaps_text}")
-            mark_tailored(jid)
-            new_jobs += 1
-        else:
-            fail_lines = [l for l in output.splitlines() if l.startswith("FAIL")]
-            slack_reply(token, channel_id, ts,
-                f"Build check failed for #{jid}.\nFAIL: {'; '.join(fail_lines)}\n"
-                f"Reply here with a fix or tell me to skip it.")
 
-    if new_jobs:
-        ctx.notify(f"slack-job-tailor: Tailored {new_jobs} job(s) and sent files to Slack.")
+            # Write/overwrite the posting file
+            posting_path = HERE / "data" / f"job-{jid}.txt"
+            posting_path.write_text(
+                f"Company: {company}\nTitle: {title_raw}\n\n{reply_text}", encoding="utf-8"
+            )
+
+            # Write/overwrite the handoff file (no phase = needs picks)
+            handoff_path = HERE / "data" / f"slack-pending-{jid}.json"
+            handoff_path.write_text(json.dumps({
+                "jid": jid,
+                "url": "",
+                "company": company,
+                "title": title_raw,
+                "channel_id": orig_channel or channel_id,
+                "thread_ts": orig_ts,
+            }, indent=2), encoding="utf-8")
+
+            slack_reply(token, orig_channel or channel_id, orig_ts,
+                f"Got it — picked up your pasted description. "
+                f"Tailoring job #{jid} ({title_raw} at {company}). Files coming in a moment.")
+            queued += 1
+            break  # only process first valid reply per job
+
+    if queued:
+        ctx.notify(f"slack-job-tailor: Queued {queued} job(s) for tailoring.")
+    if errors:
+        ctx.notify(f"slack-job-tailor: {len(errors)} error(s): {'; '.join(errors[:3])}")
+    if not queued and not errors:
+        ctx.notify("slack-job-tailor: Woke, checked #job-queue, nothing new to process.")

@@ -7,21 +7,34 @@ import json, os, re, sqlite3, sys
 from fpdf import FPDF
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FONTS = "/System/Library/Fonts/Supplemental"
+FONTS_MACOS = "/System/Library/Fonts/Supplemental"
+FONTS_LINUX = "/usr/share/fonts/liberation-sans"
+
+import platform as _platform
+if _platform.system() == "Darwin":
+    FONTS = FONTS_MACOS
+    FONT_REGULAR = "Arial.ttf"
+    FONT_BOLD = "Arial Bold.ttf"
+    FONT_NAME = "Arial"
+else:
+    FONTS = FONTS_LINUX
+    FONT_REGULAR = "LiberationSans-Regular.ttf"
+    FONT_BOLD = "LiberationSans-Bold.ttf"
+    FONT_NAME = "Arial"  # keep name consistent so markdown=True works
 
 
 def new_pdf(margin):
     pdf = FPDF(format="Letter", unit="pt")
     pdf.set_margins(margin, margin, margin)
     pdf.set_auto_page_break(True, margin)
-    pdf.add_font("Arial", "", os.path.join(FONTS, "Arial.ttf"))
-    pdf.add_font("Arial", "B", os.path.join(FONTS, "Arial Bold.ttf"))
+    pdf.add_font(FONT_NAME, "", os.path.join(FONTS, FONT_REGULAR))
+    pdf.add_font(FONT_NAME, "B", os.path.join(FONTS, FONT_BOLD))
     pdf.add_page()
     return pdf
 
 
 def text(pdf, s, size, h, bold=False, color=(17, 17, 17), indent=0):
-    pdf.set_font("Arial", "B" if bold else "", size)
+    pdf.set_font(FONT_NAME, "B" if bold else "", size)
     pdf.set_text_color(*color)
     pdf.set_x(pdf.l_margin + indent)
     pdf.multi_cell(pdf.epw - indent, h, s, markdown=True, align="L", new_x="LMARGIN", new_y="NEXT")
@@ -46,7 +59,7 @@ def resume_pdf(md, path):
             pdf.ln(2)
             text(pdf, s[4:], 10, 13, bold=True)
         elif s.startswith("- "):
-            pdf.set_font("Arial", "", 10)
+            pdf.set_font(FONT_NAME, "", 10)
             lines = len(pdf.multi_cell(pdf.epw - 12, 12.5, s[2:], markdown=True, dry_run=True, output="LINES"))
             if pdf.get_y() + lines * 12.5 > pdf.page_break_trigger:
                 pdf.add_page()
