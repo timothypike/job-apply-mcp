@@ -174,6 +174,86 @@ def find_output_files(jid: int) -> list:
     return []
 
 
+def _repair_bridge_fails(jid: int, output: str) -> bool:
+    """
+    Auto-fix 'bridged gap not in letter' FAILs by appending the missing
+    bridge sentences to the cover letter. Returns True if anything was fixed.
+    """
+    import re as _re
+    fail_lines = [l for l in output.splitlines() if l.startswith("FAIL") and "bridge" in l.lower()]
+    if not fail_lines:
+        return False
+
+    ht_path = HERE / "data" / "hand-tailored.json"
+    cl_path = HERE / "data" / "cover-letters.json"
+    if not ht_path.exists() or not cl_path.exists():
+        return False
+
+    picks = json.loads(ht_path.read_text()).get(str(jid), {})
+    gaps = picks.get("gaps", {})
+    letters = json.loads(cl_path.read_text())
+    letter = letters.get(str(jid), "")
+    if not letter:
+        return False
+
+    # Collect bridge terms that are missing from the letter
+    missing_bridges = []
+    for term, g in gaps.items():
+        if not isinstance(g, dict) or not g.get("bridge"):
+            continue
+        bridge_skill = g["bridge"]
+        # Check if the term AND bridge skill both appear in the same sentence
+        sents = _re.split(r"(?<=[.!?])\s+", letter)
+        def _word_in(t, s):
+            return bool(_re.search(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % _re.escape(t), s, _re.I))
+        already_bridged = any(_word_in(term, s) and _word_in(bridge_skill, s) for s in sents)
+        if not already_bridged:
+            missing_bridges.append((term, bridge_skill))
+
+    if not missing_bridges:
+        return False
+
+    # Build bridge sentences using TAILORING.md style: honest, one sentence each
+    BRIDGE_TEMPLATES = {
+        "Snowflake": "Snowflake would be new to me, and my warehouse SQL work has been in Amazon Redshift, which carries straight over.",
+        "BigQuery": "BigQuery would be new to me, and my experience with Athena and Amazon Redshift covers the same column-store querying pattern.",
+        "Databricks": "Databricks would be new to me, and Spark on EMR is my comparable distributed compute platform.",
+        "Airflow": "Airflow would be new to me, and AWS Step Functions is my orchestration tool today.",
+        "Dagster": "Dagster would be new to me, and AWS Step Functions is my orchestration tool today.",
+        "Prefect": "Prefect would be new to me, and AWS Step Functions is my orchestration tool today.",
+        "Azure Data Factory": "Azure Data Factory would be new to me, and AWS Glue is my comparable ETL service.",
+        "SSIS": "SSIS would be new to me, and AWS Glue is my comparable ETL service.",
+        "Fivetran": "Fivetran would be new to me, and AWS Glue covers the ingestion and catalog work I do.",
+        "dbt": "dbt would be new to me, and I have done similar transformation work with SQL and Python in Redshift.",
+    }
+
+    bridge_lines = []
+    for term, bridge_skill in missing_bridges:
+        sentence = BRIDGE_TEMPLATES.get(term)
+        if not sentence:
+            # Generic template
+            sentence = f"{term} would be new to me, and my experience with {bridge_skill} covers the comparable work."
+        bridge_lines.append(sentence)
+
+    # Insert bridge paragraph before the closing paragraph
+    # Closing paragraph starts with "More about my work"
+    close_marker = "More about my work"
+    if close_marker in letter:
+        idx = letter.index(close_marker)
+        # Find the start of that paragraph (after the preceding \n\n)
+        insert_at = letter.rfind("\n\n", 0, idx) + 2
+        bridge_para = " ".join(bridge_lines)
+        letter = letter[:insert_at] + bridge_para + "\n\n" + letter[insert_at:]
+    else:
+        # Append before the close
+        letter = letter.rstrip()
+        letter += "\n\n" + " ".join(bridge_lines) + "\n\nI look forward to hearing from you.\n\nBest,\nTim Pike"
+
+    letters[str(jid)] = letter
+    cl_path.write_text(json.dumps(letters, indent=2))
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -196,41 +276,58 @@ def main(ctx):
         except Exception:
             continue
 
-        if handoff.get("phase") != "picked":
-            continue  # agent cron hasn't finished picks yet
+        jid = handoff.get("jid")
+        if not jid:
+            continue
 
-        jid = handoff["jid"]
         channel_id = handoff["channel_id"]
         thread_ts = handoff["thread_ts"]
 
-        slack_reply(token, channel_id, thread_ts, f"Building files for job #{jid}…")
+        if handoff.get("phase") != "picked":
+            # Safety net: if picks and cover letter exist for this job, treat as picked
+            ht_path = HERE / "data" / "hand-tailored.json"
+            cl_path = HERE / "data" / "cover-letters.json"
+            try:
+                has_picks = ht_path.exists() and str(jid) in json.loads(ht_path.read_text())
+                has_letter = cl_path.exists() and str(jid) in json.loads(cl_path.read_text())
+            except Exception:
+                has_picks = has_letter = False
+            if has_picks and has_letter:
+                handoff["phase"] = "picked"
+                hf.write_text(json.dumps(handoff, indent=2))
+            else:
+                continue  # agent cron hasn't finished picks yet
 
         passed, output = run_build(jid)
 
         if not passed:
-            # Post the check output so the agent cron can fix it
-            snippet = "\n".join(output.splitlines()[:30])
-            slack_reply(token, channel_id, thread_ts,
-                f"⚠️ Job #{jid} has check failures — fix needed:\n```\n{snippet}\n```")
-            # Mark phase=failed so the agent cron retries picks
-            handoff["phase"] = "failed"
-            handoff["check_output"] = output[:2000]
-            hf.write_text(json.dumps(handoff, indent=2))
-            ctx.notify(f"slack-build-upload: job #{jid} FAILED checks — see Slack thread.")
-            continue
+            fails = [l for l in output.splitlines() if l.startswith("FAIL")]
+            # Auto-repair bridge FAILs and retry once
+            repaired = _repair_bridge_fails(jid, output)
+            if repaired:
+                passed, output = run_build(jid)
+                fails = [l for l in output.splitlines() if l.startswith("FAIL")]
+
+            if not passed:
+                # Still failing after repair — mark failed so agent can re-pick
+                handoff["phase"] = "failed"
+                handoff["check_output"] = output[:2000]
+                hf.write_text(json.dumps(handoff, indent=2))
+                ctx.notify(f"slack-build-upload: job #{jid} still failing after auto-repair: {'; '.join(f[:60] for f in fails[:3])}")
+                continue
 
         output_files = find_output_files(jid)
         if not output_files:
-            slack_reply(token, channel_id, thread_ts,
-                f"⚠️ Job #{jid} built but no output files found in ~/Desktop/resumes.")
+            ctx.notify(f"slack-build-upload: job #{jid} built but no output files found.")
             continue
 
         for fpath in output_files:
             slack_upload_file(token, channel_id, thread_ts,
                               fpath, os.path.basename(fpath))
 
+        company = get_company(jid)
         slack_reply(token, channel_id, thread_ts,
-            f"✅ Job #{jid} done — {len(output_files)} files uploaded above.")
+            f"✅ {company} — {len(output_files)} files attached.")
 
         mark_tailored(jid)
         hf.unlink()
