@@ -282,9 +282,10 @@ def main(ctx):
             "thread_ts": ts,
         }, indent=2), encoding="utf-8")
 
+        # Show the URL if available, else the posting title so it's recognisable
+        label = url if url else title
         slack_reply(token, channel_id, ts,
-            f"Got it. Tailoring job #{jid} ({title} at {company}). "
-            f"Files coming in a moment.")
+            f"Got it — picking this up. Files coming in a moment.\n_{label}_")
         queued += 1
 
     # --- Thread-reply scan: pick up pasted descriptions for JS-blocked URLs ---
