@@ -163,6 +163,8 @@ def _repair_bridge_fails(jid: int, output: str) -> bool:
 
     picks = json.loads(ht_path.read_text()).get(str(jid), {})
     gaps = picks.get("gaps", {})
+    if not isinstance(gaps, dict):
+        return False  # gaps is a flat list (old Bedrock format) — nothing to repair
     letters = json.loads(cl_path.read_text())
     letter = letters.get(str(jid), "")
     if not letter:

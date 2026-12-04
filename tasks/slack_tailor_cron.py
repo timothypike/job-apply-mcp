@@ -300,6 +300,19 @@ def main(ctx):
     for jid, orig_ts, orig_channel in waiting:
         if not orig_ts:
             continue
+        # Skip if picks already exist — this job is already in progress
+        hf = HERE / "data" / f"slack-pending-{jid}.json"
+        if hf.exists():
+            try:
+                d = json.loads(hf.read_text())
+                if d.get("phase") in ("picked", "tailored"):
+                    continue
+            except Exception:
+                pass
+        # Skip if posting file already has content (previous reply was processed)
+        posting_file = HERE / "data" / f"job-{jid}.txt"
+        if posting_file.exists() and posting_file.stat().st_size > 200:
+            continue
         replies = slack_get(token, "conversations.replies", {
             "channel": orig_channel or channel_id,
             "ts": orig_ts,
