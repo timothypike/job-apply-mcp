@@ -182,7 +182,7 @@ def extract_url(text: str):
 # Main entry point (Phase 1: intake only)
 # ---------------------------------------------------------------------------
 
-def main(ctx):
+def _intake_main(ctx):
     token = _load_token()
     if not token:
         ctx.notify(
@@ -374,3 +374,72 @@ def main(ctx):
         ctx.notify(f"slack-job-tailor: {len(errors)} error(s): {'; '.join(errors[:3])}")
     if not queued and not errors:
         ctx.notify("slack-job-tailor: Woke, checked #job-queue, nothing new to process.")
+
+
+# ---------------------------------------------------------------------------
+# Dispatcher + watchdog: starts Phase 2 / Phase 3 right away instead of waiting
+# for their schedules, and resumes Phase 2 if it paused itself.
+# ---------------------------------------------------------------------------
+import subprocess, time
+KC = str(Path.home() / ".kiro" / "crew-venv" / "bin" / "kirocrew")
+PHASE2 = "774f530c"
+PHASE3 = "a348db02"
+WD_STATE = Path(__file__).parent / ".watchdog_state"
+
+
+def _kc(*args):
+    try:
+        r = subprocess.run([KC, *args], capture_output=True, text=True, timeout=60)
+        return (r.stdout or "") + (r.stderr or "")
+    except Exception as e:
+        return f"error: {e}"
+
+
+def _watchdog(ctx):
+    out = _kc("cron", "list")
+    line = next((l for l in out.splitlines() if PHASE2 in l), "")
+    if not line or not re.search(r"paused|\u23f8|\u23f8", line, re.I) and "\u23f8" not in line:
+        return False
+    last = 0.0
+    try:
+        last = float(WD_STATE.read_text())
+    except Exception:
+        pass
+    if time.time() - last < 1800:
+        return False  # resumed recently; do not loop on a hard failure
+    WD_STATE.write_text(str(time.time()))
+    _kc("cron", "resume", PHASE2)
+    ctx.notify(f"slack-job-tailor: Phase 2 cron {PHASE2} was paused. Resumed it.")
+    return True
+
+
+def _dispatch(ctx):
+    data = HERE / "data"
+    need_picks = need_build = False
+    for hf in data.glob("slack-pending-*.json"):
+        try:
+            h = json.loads(hf.read_text())
+        except Exception:
+            continue
+        jid = h.get("jid")
+        phase = h.get("phase", "")
+        if phase == "picked":
+            need_build = True
+        elif phase in ("", None) and (data / f"job-{jid}.txt").exists():
+            need_picks = True
+    if need_picks or need_build:
+        _watchdog(ctx)
+    if need_picks:
+        _kc("cron", "trigger", PHASE2)   # 409 while running is fine
+    if need_build:
+        _kc("cron", "trigger", PHASE3)
+
+
+def main(ctx):
+    try:
+        _intake_main(ctx)
+    finally:
+        try:
+            _dispatch(ctx)
+        except Exception as e:
+            ctx.notify(f"slack-job-tailor: dispatch error: {e}")
