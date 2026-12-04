@@ -173,6 +173,35 @@ def _repair_missing_roles(jid: int, output: str) -> bool:
     return changed
 
 
+def _gap_summary(jid: int) -> str:
+    """List the gaps for Tim: REQUIRED flags first, then other flags, then bridges."""
+    try:
+        sel = json.loads((HERE / "data" / "hand-tailored.json").read_text()).get(str(jid), {})
+        gaps = sel.get("gaps", {})
+    except Exception:
+        return ""
+    if not isinstance(gaps, dict) or not gaps:
+        return ""
+    req, other, bridged = [], [], []
+    for term, g in gaps.items():
+        if not isinstance(g, dict):
+            continue
+        if g.get("bridge"):
+            bridged.append(f"{term} (bridged to {g['bridge']})")
+        elif "REQUIRED" in (g.get("note") or "").upper():
+            req.append(term)
+        else:
+            other.append(term)
+    lines = []
+    if req:
+        lines.append("Required gaps to check: " + ", ".join(req))
+    if other:
+        lines.append("Other gaps (not claimed): " + ", ".join(other))
+    if bridged:
+        lines.append("Bridged in the letter: " + ", ".join(bridged))
+    return ("\n" + "\n".join(lines)) if lines else ""
+
+
 def find_output_files(jid: int) -> list:
     """Find output files — check applications/ first, then Desktop/resumes/ as fallback."""
     company = get_company(jid)
@@ -393,7 +422,7 @@ def main(ctx):
 
         company = get_company(jid)
         slack_reply(token, channel_id, thread_ts,
-            f"✅ {company} — {len(output_files)} files attached.")
+            f"✅ {company}: {len(output_files)} files attached." + _gap_summary(jid))
 
         mark_tailored(jid)
         hf.unlink()
