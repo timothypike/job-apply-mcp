@@ -427,6 +427,8 @@ def _dispatch(ctx):
             need_build = True
         elif phase in ("", None) and (data / f"job-{jid}.txt").exists():
             need_picks = True
+        elif phase == "failed" and h.get("auto_retries", 0) < 3:
+            need_picks = True   # Phase 2 re-reads check_output and fixes the picks
     if need_picks or need_build:
         _watchdog(ctx)
     if need_picks:
