@@ -29,6 +29,23 @@ def main(ctx):
             continue
 
         jid = d["jid"]
+
+        # If the agent cron already wrote picks, skip the Bedrock worker entirely.
+        # This prevents overwriting agent-quality picks with inferior Bedrock output.
+        ht_path = HERE / "data" / "hand-tailored.json"
+        cl_path = HERE / "data" / "cover-letters.json"
+        try:
+            has_picks = ht_path.exists() and str(jid) in json.loads(ht_path.read_text())
+            has_letter = cl_path.exists() and str(jid) in json.loads(cl_path.read_text())
+        except Exception:
+            has_picks = has_letter = False
+        if has_picks and has_letter:
+            # Agent already did the work; just set phase=picked so Phase 3 can proceed.
+            d["phase"] = "picked"
+            hf.write_text(json.dumps(d, indent=2))
+            ctx.notify(f"slack-tailor-phase2: job #{jid} already has agent picks — set phase=picked.")
+            break
+
         ctx.notify(f"slack-tailor-phase2: running Bedrock selection for job #{jid}...")
 
         result = subprocess.run(
@@ -40,6 +57,10 @@ def main(ctx):
         output = result.stdout + result.stderr
         if result.returncode != 0:
             ctx.notify(f"slack-tailor-phase2: job #{jid} FAILED:\n{output[-400:]}")
+            # Mark failed so Phase 3 knows and doesn't loop
+            d["phase"] = "failed"
+            d["check_output"] = output[:2000]
+            hf.write_text(json.dumps(d, indent=2))
         else:
             ctx.notify(f"slack-tailor-phase2: job #{jid} done — {output.strip()[:200]}")
         break  # one per wake

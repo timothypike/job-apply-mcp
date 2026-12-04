@@ -153,7 +153,6 @@ def run_build(jid: int):
     output = "\n".join(out_lines) + "\n" + r.stdout + r.stderr
     lines = output.splitlines()
     fails = [l for l in lines if l.startswith("FAIL")]
-    fails = [l for l in lines if l.startswith("FAIL")]
     return (not fails), output
 
 
@@ -284,7 +283,12 @@ def main(ctx):
         thread_ts = handoff["thread_ts"]
 
         if handoff.get("phase") != "picked":
-            # Safety net: if picks and cover letter exist for this job, treat as picked
+            # Safety net: if picks and cover letter exist for this job, treat as picked.
+            # Limit retries to 3 to avoid infinite loops on permanently broken jobs.
+            if handoff.get("phase") == "failed":
+                retries = handoff.get("auto_retries", 0)
+                if retries >= 3:
+                    continue  # give up — needs human intervention
             ht_path = HERE / "data" / "hand-tailored.json"
             cl_path = HERE / "data" / "cover-letters.json"
             try:
@@ -294,6 +298,7 @@ def main(ctx):
                 has_picks = has_letter = False
             if has_picks and has_letter:
                 handoff["phase"] = "picked"
+                handoff["auto_retries"] = handoff.get("auto_retries", 0) + 1
                 hf.write_text(json.dumps(handoff, indent=2))
             else:
                 continue  # agent cron hasn't finished picks yet

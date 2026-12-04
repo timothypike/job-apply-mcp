@@ -90,7 +90,11 @@ def _ensure_slack_columns() -> None:
 def seen_message(ts: str) -> bool:
     _ensure_slack_columns()
     con = get_db()
-    row = con.execute("SELECT id FROM jobs WHERE slack_ts=?", (ts,)).fetchone()
+    # Only treat as seen if the job was actually processed (not skipped/discovered)
+    row = con.execute(
+        "SELECT id FROM jobs WHERE slack_ts=? AND status NOT IN ('skipped','discovered')",
+        (ts,)
+    ).fetchone()
     con.close()
     return row is not None
 
@@ -213,11 +217,11 @@ def main(ctx):
     try:
         con = get_db()
         row = con.execute(
-            "SELECT MAX(CAST(slack_ts AS REAL)) FROM jobs WHERE slack_ts IS NOT NULL"
+            "SELECT MAX(CAST(slack_ts AS REAL)) FROM jobs "
+            "WHERE slack_ts IS NOT NULL AND status NOT IN ('skipped','discovered')"
         ).fetchone()
         con.close()
         last_ts = row[0] if row and row[0] else 0
-        # Start just after the last processed message; fall back to 24 hours ago
         oldest = str(last_ts + 0.000001) if last_ts else str(float(time.time()) - 86400)
     except Exception:
         oldest = str(float(time.time()) - 86400)
