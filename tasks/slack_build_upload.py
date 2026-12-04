@@ -114,46 +114,19 @@ def run_build(jid: int):
     ht_path = HERE / "data" / "hand-tailored.json"
     if ht_path.exists():
         try:
-            import json as _j
-            picks = _j.load(open(str(ht_path)))
-            if str(jid) in picks:
-                # Normal hand-tailor path
-                result = subprocess.run(
-                    [str(VENV_PY), str(HERE / "run_job.py"), str(jid)],
-                    capture_output=True, text=True, cwd=str(HERE),
-                )
-                output = result.stdout + result.stderr
-                lines = output.splitlines()
-                fails = [l for l in lines if l.startswith("FAIL")]
-                return (not fails), output
-        except Exception:
-            pass
+            picks = json.load(open(str(ht_path)))
+        except Exception as e:
+            return False, f"FAIL: could not parse hand-tailored.json: {e}"
+        if str(jid) in picks:
+            result = subprocess.run(
+                [str(VENV_PY), str(HERE / "run_job.py"), str(jid)],
+                capture_output=True, text=True, cwd=str(HERE),
+            )
+            output = result.stdout + result.stderr
+            fails = [l for l in output.splitlines() if l.startswith("FAIL")]
+            return (not fails), output
 
-    # Bedrock path: resume already in jobs.db, cover letter in cover-letters.json
-    # Build docx and pdf directly, then run screen_check
-    out_lines = []
-    for script, args in [
-        ("build_docs.py", [str(jid)]),
-        ("build_pdf.py", [str(jid)]),
-    ]:
-        r = subprocess.run(
-            [str(VENV_PY), str(HERE / script)] + args,
-            capture_output=True, text=True, cwd=str(HERE),
-        )
-        out_lines.append(r.stdout + r.stderr)
-        if r.returncode != 0:
-            return False, "\n".join(out_lines)
-
-    # Run screen_check
-    posting = HERE / "data" / f"job-{jid}.txt"
-    r = subprocess.run(
-        [str(VENV_PY), str(HERE / "screen_check.py"), str(jid), str(posting)],
-        capture_output=True, text=True, cwd=str(HERE),
-    )
-    output = "\n".join(out_lines) + "\n" + r.stdout + r.stderr
-    lines = output.splitlines()
-    fails = [l for l in lines if l.startswith("FAIL")]
-    return (not fails), output
+    return False, f"FAIL: no picks found in hand-tailored.json for job #{jid}"
 
 
 def find_output_files(jid: int) -> list:
@@ -317,10 +290,11 @@ def main(ctx):
                 # Reset so Phase 2 retries on next wake
                 handoff.pop("check_output", None)
                 handoff["phase"] = ""
-                handoff["stall_resets"] = handoff.get("stall_resets", 0) + 1
+                stall_resets = handoff.get("stall_resets", 0) + 1
+                handoff["stall_resets"] = stall_resets
                 hf.write_text(json.dumps(handoff, indent=2))
-                if handoff["stall_resets"] >= 3:
-                    ctx.notify(f"slack-build-upload: job #{jid} stalled 3 times — Phase 2 may need attention.")
+                if stall_resets >= 3:
+                    ctx.notify(f"slack-build-upload: job #{jid} stalled {stall_resets} times — Phase 2 may need attention.")
             continue  # wait for Phase 2
 
         if phase != "picked":

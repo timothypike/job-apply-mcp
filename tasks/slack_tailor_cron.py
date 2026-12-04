@@ -101,12 +101,8 @@ def seen_message(ts: str) -> bool:
 
 def insert_job(url: str, company: str, title: str, slack_ts: str, channel_id: str) -> int:
     """Insert a new job. url may be empty for pasted descriptions; use slack_ts as dedup key."""
+    _ensure_slack_columns()
     con = get_db()
-    cols = [r[1] for r in con.execute("PRAGMA table_info(jobs)")]
-    if "slack_ts" not in cols:
-        con.execute("ALTER TABLE jobs ADD COLUMN slack_ts TEXT")
-        con.execute("ALTER TABLE jobs ADD COLUMN slack_channel TEXT")
-        con.commit()
 
     # For pasted descriptions (no URL), use a synthetic unique URL based on ts
     effective_url = url if url else f"slack://{channel_id}/{slack_ts}"
@@ -238,6 +234,8 @@ def main(ctx):
         ts = msg.get("ts", "")
         text = msg.get("text", "")
         if not text or seen_message(ts):
+            continue
+        if msg.get("bot_id") or msg.get("subtype") == "bot_message":
             continue
 
         url = extract_url(text)
