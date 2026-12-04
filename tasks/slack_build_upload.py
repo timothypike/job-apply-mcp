@@ -124,9 +124,53 @@ def run_build(jid: int):
             )
             output = result.stdout + result.stderr
             fails = [l for l in output.splitlines() if l.startswith("FAIL")]
+            if result.returncode != 0 and not fails:
+                # run_job crashed (e.g. hand_tailor.py exited) before any check ran
+                err = _crash_reason(jid)
+                output += f"\nFAIL: build crashed: {err}"
+                fails = [err]
             return (not fails), output
 
     return False, f"FAIL: no picks found in hand-tailored.json for job #{jid}"
+
+
+def _crash_reason(jid: int) -> str:
+    r = subprocess.run([str(VENV_PY), str(HERE / "hand_tailor.py"), str(jid)],
+                       capture_output=True, text=True, cwd=str(HERE))
+    lines = [l for l in (r.stderr + r.stdout).splitlines()
+             if l.strip() and "Warning" not in l and "warnings.warn" not in l]
+    return lines[-1] if lines else "unknown error"
+
+
+def _repair_missing_roles(jid: int, output: str) -> bool:
+    """Every role needs at least one bullet. Fill a skipped role with the
+    bullet used for that role in the most recent other job, else bullet 0."""
+    m = re.search(r"no bullets chosen for role (.+)", output)
+    if not m:
+        return False
+    ht_path = HERE / "data" / "hand-tailored.json"
+    picks = json.loads(ht_path.read_text())
+    sel = picks.get(str(jid))
+    if not sel:
+        return False
+    src = json.loads((HERE / "tailor_cache" / "resume-data.json").read_text())
+    others = [v for k, v in picks.items() if k not in ("_note", str(jid)) and isinstance(v, dict)]
+    changed = False
+    for job in src["experience"]:
+        role = job["role"]
+        if sel["bullets"].get(role):
+            continue
+        idx = [0]
+        for o in reversed(others):
+            b = (o.get("bullets") or {}).get(role)
+            if b and all(i < len(job["bullets"]) for i in b):
+                idx = b[:1]
+                break
+        sel["bullets"][role] = idx
+        changed = True
+    if changed:
+        ht_path.write_text(json.dumps(picks, indent=2))
+    return changed
 
 
 def find_output_files(jid: int) -> list:
@@ -219,9 +263,17 @@ def _repair_bridge_fails(jid: int, output: str) -> bool:
         bridge_para = " ".join(bridge_lines)
         letter = letter[:insert_at] + bridge_para + "\n\n" + letter[insert_at:]
     else:
-        # Append before the close
-        letter = letter.rstrip()
-        letter += "\n\n" + " ".join(bridge_lines) + "\n\nI look forward to hearing from you.\n\nBest,\nTim Pike"
+        # Insert before Tim's existing close; never add a second close
+        bridge_para = " ".join(bridge_lines)
+        for marker in ("I look forward to hearing from you", "Best,"):
+            if marker in letter:
+                idx = letter.index(marker)
+                insert_at = letter.rfind("\n\n", 0, idx)
+                insert_at = 0 if insert_at < 0 else insert_at + 2
+                letter = letter[:insert_at] + bridge_para + "\n\n" + letter[insert_at:]
+                break
+        else:
+            return False  # no close found; leave the letter alone
 
     letters[str(jid)] = letter
     cl_path.write_text(json.dumps(letters, indent=2))
@@ -313,7 +365,11 @@ def main(ctx):
         if not passed:
             fails = [l for l in output.splitlines() if l.startswith("FAIL")]
             # Auto-repair bridge FAILs and retry once
-            repaired = _repair_bridge_fails(jid, output)
+            repaired = _repair_missing_roles(jid, output)
+            if repaired:
+                passed, output = run_build(jid)
+                fails = [l for l in output.splitlines() if l.startswith("FAIL")]
+            repaired = (not passed) and _repair_bridge_fails(jid, output)
             if repaired:
                 passed, output = run_build(jid)
                 fails = [l for l in output.splitlines() if l.startswith("FAIL")]
