@@ -396,9 +396,15 @@ def _kc(*args):
 
 
 def _watchdog(ctx):
-    out = _kc("cron", "list")
-    line = next((l for l in out.splitlines() if PHASE2 in l), "")
-    if not line or not re.search(r"paused|\u23f8|\u23f8", line, re.I) and "\u23f8" not in line:
+    """Resume Phase 2 only when it paused itself after repeated failures.
+    A pause Tim made on purpose (user_paused) is left alone."""
+    try:
+        d = json.loads((Path.home() / ".kiro" / "crew" / "crons.json").read_text())
+        jobs = d if isinstance(d, list) else d.get("jobs", list(d.values()))
+        job = next(j for j in jobs if isinstance(j, dict) and j.get("id") == PHASE2)
+    except Exception:
+        return False
+    if not job.get("auto_paused") or job.get("user_paused"):
         return False
     last = 0.0
     try:
@@ -409,7 +415,7 @@ def _watchdog(ctx):
         return False  # resumed recently; do not loop on a hard failure
     WD_STATE.write_text(str(time.time()))
     _kc("cron", "resume", PHASE2)
-    ctx.notify(f"slack-job-tailor: Phase 2 cron {PHASE2} was paused. Resumed it.")
+    ctx.notify(f"slack-job-tailor: Phase 2 cron {PHASE2} paused itself. Resumed it.")
     return True
 
 
