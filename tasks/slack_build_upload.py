@@ -268,40 +268,69 @@ def main(ctx):
     if not handoff_files:
         return  # nothing to do
 
+    import time as _time
+    now = _time.time()
     built = 0
     for hf in handoff_files:
         try:
             handoff = json.loads(hf.read_text())
         except Exception:
+            hf.unlink(missing_ok=True)
             continue
 
         jid = handoff.get("jid")
         if not jid:
+            hf.unlink(missing_ok=True)
             continue
 
         channel_id = handoff["channel_id"]
         thread_ts = handoff["thread_ts"]
 
-        if handoff.get("phase") != "picked":
-            # Safety net: if picks and cover letter exist for this job, treat as picked.
-            # Limit retries to 3 to avoid infinite loops on permanently broken jobs.
-            if handoff.get("phase") == "failed":
-                retries = handoff.get("auto_retries", 0)
-                if retries >= 3:
-                    continue  # give up — needs human intervention
-            ht_path = HERE / "data" / "hand-tailored.json"
-            cl_path = HERE / "data" / "cover-letters.json"
-            try:
-                has_picks = ht_path.exists() and str(jid) in json.loads(ht_path.read_text())
-                has_letter = cl_path.exists() and str(jid) in json.loads(cl_path.read_text())
-            except Exception:
-                has_picks = has_letter = False
+        # --- Reconcile stuck jobs ---
+        phase = handoff.get("phase", "")
+        hf_age_mins = (now - hf.stat().st_mtime) / 60
+
+        # Case 1: permanently failed (3+ retries) — clean up and notify
+        if phase == "failed" and handoff.get("auto_retries", 0) >= 3:
+            ctx.notify(f"slack-build-upload: job #{jid} gave up after 3 retries. Removing.")
+            hf.unlink(missing_ok=True)
+            continue
+
+        # Case 2: no posting file — intake wrote handoff but never saved the txt
+        posting_file = HERE / "data" / f"job-{jid}.txt"
+        if not posting_file.exists() and hf_age_mins > 10:
+            ctx.notify(f"slack-build-upload: job #{jid} has no posting file after {int(hf_age_mins)}m. Removing.")
+            hf.unlink(missing_ok=True)
+            continue
+
+        # Case 3: phase='' with no picks after 20 min — Phase 2 stalled, reset to retry
+        ht_path = HERE / "data" / "hand-tailored.json"
+        cl_path = HERE / "data" / "cover-letters.json"
+        try:
+            has_picks = ht_path.exists() and str(jid) in json.loads(ht_path.read_text())
+            has_letter = cl_path.exists() and str(jid) in json.loads(cl_path.read_text())
+        except Exception:
+            has_picks = has_letter = False
+
+        if phase not in ("picked", "failed") and not (has_picks and has_letter):
+            if hf_age_mins > 20:
+                # Reset so Phase 2 retries on next wake
+                handoff.pop("check_output", None)
+                handoff["phase"] = ""
+                handoff["stall_resets"] = handoff.get("stall_resets", 0) + 1
+                hf.write_text(json.dumps(handoff, indent=2))
+                if handoff["stall_resets"] >= 3:
+                    ctx.notify(f"slack-build-upload: job #{jid} stalled 3 times — Phase 2 may need attention.")
+            continue  # wait for Phase 2
+
+        if phase != "picked":
+            # Safety net: picks exist but phase wasn't set — promote to picked
             if has_picks and has_letter:
                 handoff["phase"] = "picked"
                 handoff["auto_retries"] = handoff.get("auto_retries", 0) + 1
                 hf.write_text(json.dumps(handoff, indent=2))
             else:
-                continue  # agent cron hasn't finished picks yet
+                continue
 
         passed, output = run_build(jid)
 
