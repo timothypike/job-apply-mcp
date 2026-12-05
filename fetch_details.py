@@ -1,10 +1,11 @@
 """Fill title/company/location for saved jobs from LinkedIn's public guest endpoint.
 Also writes a JSON summary (level, applicants, apply type, description snippet) to the path in argv[1]."""
 import html, json, re, sqlite3, sys, time, urllib.request
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-DB = "/Users/timpike/.kiro/crew/workspace/job-apply-mcp/data/jobs.db"
+DB = str(Path(__file__).parent / "data" / "jobs.db")
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 
 

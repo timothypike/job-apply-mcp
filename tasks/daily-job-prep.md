@@ -8,7 +8,7 @@ Tim approves each one. Finish with a short report.
 - MCP server `job-apply` (tools: fetch_job_emails, list_jobs, next_jobs, get_job, update_job_details,
   tailor_job, save_tailored, set_status, approve_job, answer_lookup, answer_save, answer_list,
   pending_questions, clear_pending, daily_report).
-- Gmail (read-only OAuth token in `/Users/timpike/.kiro/crew/workspace/job-apply-mcp/data/token.json`).
+- Gmail (read-only OAuth token in `~/.kiro/crew/workspace/job-apply-mcp/data/token.json`).
 - Tailor API on timpike.dev, called only through `tailor_job` (token comes from the vault).
 - Browser tool for LinkedIn. Tim signs in himself.
 

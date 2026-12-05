@@ -2,7 +2,7 @@
 Cron script: slack_build_upload.py  (Phase 3 — build + upload)
 
 Wakes every 5 minutes. Looks for handoff files with "phase": "picked"
-in /Users/timpike/.kiro/crew/workspace/job-apply-mcp/data/.
+in ~/.kiro/crew/workspace/job-apply-mcp/data/.
 
 For each such file:
   1. Runs run_job.py <id> (hand_tailor → build_pdf → screen_check).
