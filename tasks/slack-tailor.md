@@ -7,7 +7,7 @@ finished resume (.docx + .pdf) and cover letter (.docx + .pdf) to Slack as file 
 
 ## Trigger
 A cron wakes every 15 minutes and calls this task via the script
-`/Users/timpike/.kiro/crew/workspace/job-apply-mcp/tasks/slack_tailor_cron.py`.
+`~/.kiro/crew/workspace/job-apply-mcp/tasks/slack_tailor_cron.py`.
 The script reads new messages from the Slack channel, skips ones already processed,
 and spawns this task once per new job message.
 
