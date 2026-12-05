@@ -184,7 +184,7 @@ def build_cover_letter(company, posting_text):
         "We went from capturing 40% of the data in real time to 100%, and the monthly cost dropped "
         "from $230 to under $2.\n\n"
         f"{proof}\n\n"
-        "More about my work is at timpike.dev. I look forward to hearing from you.\n\n"
+        "More about my work is at timpike.dev/r. I look forward to hearing from you.\n\n"
         "Best,\nTim Pike"
     )
 
