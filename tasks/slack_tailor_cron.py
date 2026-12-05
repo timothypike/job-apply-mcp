@@ -238,8 +238,18 @@ def _intake_main(ctx):
         if msg.get("bot_id") or msg.get("subtype") == "bot_message":
             continue
 
+        # A pasted job description often carries links copied with it (company
+        # page, apply link). If the message has real text beyond its links,
+        # treat the message itself as the posting and keep only a job link.
+        plain = re.sub(r"<https?://[^|>]+\|([^>]*)>", r"\1", text)
+        plain = re.sub(r"<https?://[^>]+>", "", plain).strip()
         url = extract_url(text)
-        if url:
+        if len(plain) >= 500:
+            posting_text = plain
+            links = re.findall(r"<(https?://[^|>]+)", text)
+            job_links = [u for u in links if re.search(r"/jobs?/(view/)?\d|greenhouse|lever\.co|workday|ashby", u)]
+            url = re.sub(r"[?#].*$", "", job_links[0]).replace("&amp;", "&") if job_links else ""
+        elif url:
             # URL mode: fetch the posting from the web
             posting_text = fetch_posting(url)
             if not posting_text:
@@ -433,8 +443,25 @@ def _dispatch(ctx):
             need_build = True
         elif phase in ("", None) and (data / f"job-{jid}.txt").exists():
             need_picks = True
-        elif phase == "failed" and h.get("auto_retries", 0) < 3:
-            need_picks = True   # Phase 2 re-reads check_output and fixes the picks
+        elif phase == "failed":
+            note = h.get("check_output") or ""
+            if note.startswith("NO POSTING"):
+                # Nothing to tailor: tell Tim once, close the job so a repost works
+                try:
+                    slack_reply(_load_token(), h["channel_id"], h["thread_ts"],
+                        "I couldn't find a job description here. Post the job link or paste the full description as a new message.")
+                except Exception:
+                    pass
+                c = sqlite3.connect(str(DB))
+                c.execute("UPDATE jobs SET status='skipped' WHERE id=?", (jid,))
+                c.commit(); c.close()
+                hf.unlink(missing_ok=True)
+                continue
+            tries = h.get("dispatch_retries", 0)
+            if tries < 3:
+                h["dispatch_retries"] = tries + 1
+                hf.write_text(json.dumps(h, indent=2))
+                need_picks = True   # Phase 2 re-reads check_output and fixes the picks
     if need_picks or need_build:
         _watchdog(ctx)
     if need_picks:
