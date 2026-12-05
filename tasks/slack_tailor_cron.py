@@ -218,7 +218,7 @@ def _intake_main(ctx):
         ).fetchone()
         con.close()
         last_ts = row[0] if row and row[0] else 0
-        oldest = str(last_ts + 0.000001) if last_ts else str(float(time.time()) - 86400)
+        oldest = f"{last_ts:.6f}" if last_ts else str(float(time.time()) - 86400)
     except Exception:
         oldest = str(float(time.time()) - 86400)
 
