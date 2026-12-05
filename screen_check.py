@@ -217,7 +217,8 @@ def main(jid, posting_path):
               "%d found: %s" % (len(passive), "; ".join(passive[:3])), warn=True)
 
     # 15. Contact block completeness. Source: ATS requirement — missing contact blocks screening.
-    for field in ("TimothyDavidPike@gmail.com", "REDACTED_PHONE", "linkedin.com", "github.com"):
+    prof = src["profile"]
+    for field in (prof["email"], prof["phone"], "linkedin.com", "github.com"):
         check(field in resume_text, "Contact block contains %s" % field)
 
     for status, rule, detail in _results:
