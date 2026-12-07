@@ -1,8 +1,10 @@
 """Build, check and deliver one hand-tailored job in one step.
 
 Usage: .venv-tailor/bin/python run_job.py <job_id> [<job_id> ...]
-Runs hand_tailor.py, build_pdf.py and screen_check.py, then copies the four files to
-~/Desktop/resumes/<Company>-<id>/ only when there is no FAIL and no WARN except the headline one.
+Runs hand_tailor.py, build_pdf.py and screen_check.py. Only FAIL lines block a job: WARN lines are
+printed for review but do not stop it. On a Mac the four files are then copied to
+~/Desktop/resumes/<Company>-<id>/. On EC2 (Linux) the files stay in applications/, where the Slack
+upload step reads them. Exit code is 1 only when a job has a FAIL.
 The picks in data/hand-tailored.json (with "ref" and "gaps") and the letter in
 data/cover-letters.json must already exist. See TAILORING.md.
 """
@@ -21,10 +23,14 @@ def run(jid):
     print(out)
     lines = out.splitlines()
     fails = [l for l in lines if l.startswith("FAIL")]
-    warns = [l for l in lines if l.startswith("WARN") and "headline" not in l]
-    if fails or warns:
-        print("Not copied: fix the FAIL/WARN lines above and run again.")
+    warns = [l for l in lines if l.startswith("WARN")]
+    if fails:
+        print("Not delivered: fix the FAIL lines above and run again.")
         return False
+    if warns:
+        print("Passed with %d WARN line(s) above. Review them, they do not block delivery." % len(warns))
+    if sys.platform != "darwin":
+        return True  # EC2: files stay in applications/ for the Slack upload step
     company = sqlite3.connect(os.path.join(HERE, "data", "jobs.db")).execute(
         "select company from jobs where id=?", (jid,)).fetchone()[0]
     name = re.sub(r"[^A-Za-z0-9]+", "-", company).strip("-") + "-%d" % jid

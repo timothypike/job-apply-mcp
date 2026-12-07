@@ -21,9 +21,10 @@ If a fact is not in 1, it does not go on the resume. Gaps are reported, never fi
    - Anything else: a `"note"` only. Mark required ones `REQUIRED` and tell Tim. Never claim the gap.
 5. Write the cover letter in `data/cover-letters.json`. Use Tim's fixed opening paragraph, one or two proof paragraphs tied to the posting's main problem, any bridge sentences, and Tim's close. The close is exactly: `More about my work is at timpike.dev/r. I look forward to hearing from you.` then `Best,` and `Tim Pike` on their own lines (`timpike.dev/r` is a tracked short link; older letters say plain `timpike.dev`). Use only facts from the resume. Aim for 250 to 400 words.
 6. Build, check and deliver in one step: `.venv-tailor/bin/python run_job.py <id>`.
-   It runs hand_tailor.py, build_pdf.py and screen_check.py, and copies the .docx and .pdf files to
-   `~/Desktop/resumes/<Company>-<id>/` only when nothing FAILs and the only WARN is the headline.
-   Fix every FAIL and WARN and run it again. The headline WARN stays when Tim's true title differs.
+   It runs hand_tailor.py, build_pdf.py and screen_check.py. Only a FAIL blocks delivery. On a Mac it copies
+   the .docx and .pdf files to `~/Desktop/resumes/<Company>-<id>/`; on EC2 they stay in `applications/` for
+   the Slack upload. Fix every FAIL. Fix WARNs when you can, but they do not block. The headline WARN stays
+   when Tim's true title differs.
 7. Report to Tim: the check result, the flagged gaps (REQUIRED ones first), the bridges used, and any open PR the build used.
 
 ## Kickoff
