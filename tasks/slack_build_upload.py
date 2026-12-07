@@ -421,8 +421,10 @@ def main(ctx):
                               fpath, os.path.basename(fpath))
 
         company = get_company(jid)
+        # Placeholders ("Company", "unknown") mean intake could not read the name, so leave it out
+        label = "" if company.strip().lower() in ("company", "unknown", "") else f"{company}: "
         slack_reply(token, channel_id, thread_ts,
-            f"✅ {company}: {len(output_files)} files attached." + _gap_summary(jid))
+            f"✅ {label}{len(output_files)} files attached." + _gap_summary(jid))
 
         mark_tailored(jid)
         hf.unlink()
