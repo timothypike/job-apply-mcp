@@ -9,14 +9,29 @@ from datetime import datetime
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import tailor_local
+import rank_picks
 
 DB = os.path.join(HERE, "data", "jobs.db")
 
 
-def build(sel, src):
+def project_indices(sel, src, posting):
+    """The pick's own "projects" list when it has one; otherwise the top projects ranked against the posting."""
+    if "projects" in sel:
+        return sel["projects"]
+    return rank_picks.top(posting, src) if posting else []
+
+
+def posting_for(jid):
+    path = os.path.join(HERE, "data", "job-%d.txt" % jid)
+    return open(path, encoding="utf-8", errors="replace").read() if os.path.exists(path) else ""
+
+
+def build(sel, src, posting=""):
     exp = []
     for job in src["experience"]:
         idx = sel["bullets"].get(job["role"])
+        if idx is None and posting:
+            idx = rank_picks.top_bullets(posting, src, job["role"])  # no pick for this role: use the ranking
         if idx is None:
             raise SystemExit(f"no bullets chosen for role {job['role']}")
         exp.append({"role": job["role"], "company": job["company"], "period": job["period"],
@@ -44,7 +59,7 @@ def build(sel, src):
             e["degree"] = f"{e['degree']} ({e['emphasis'].replace('Emphasis: ', 'Emphasis: ')})"
         edu.append(e)
     return {"summary": src["summaryVariants"][sel["summaryVariant"]]["text"], "impactHighlights": highlights,
-            "experience": exp, "projects": [src["projects"][i] for i in sel.get("projects", [])],
+            "experience": exp, "projects": [src["projects"][i] for i in project_indices(sel, src, posting)],
             "skills": sel["skills"], "education": edu}
 
 
@@ -57,7 +72,7 @@ def main(ids):
         tailor_local.sync()
         m = tailor_local.load_tailor()
         src = m.RESUME_DATA
-        md = m.resume_to_markdown(build(picks[str(jid)], src), src.get("profile", {}))
+        md = m.resume_to_markdown(build(picks[str(jid)], src, posting_for(jid)), src.get("profile", {}))
         c.execute("update jobs set resume=?, status='tailored', updated_at=? where id=?",
                   (md, datetime.now().isoformat(timespec="seconds"), jid))
         c.commit()

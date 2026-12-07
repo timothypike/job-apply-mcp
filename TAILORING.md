@@ -11,7 +11,8 @@ If a fact is not in 1, it does not go on the resume. Gaps are reported, never fi
 ## Steps
 1. Save the job in `data/jobs.db` and the posting text in `data/job-<id>.txt`. The first lines must be `Company:` and `Title:`.
 2. Read the whole posting. List its must-haves, its tools and its main problem.
-3. Pick from resume.json: a summary variant, bullets per role (strongest match first), up to 2 highlights backed by a chosen bullet or by the highlight's `role` (that role must be on the resume), projects, and 8 to 20 skills. Put every bank skill the posting names first. Save the pick in `data/hand-tailored.json`.
+3. Pick from resume.json: a summary variant, bullets per role (strongest match first), up to 2 highlights backed by a chosen bullet or by the highlight's `role` (that role must be on the resume), projects, and 8 to 20 skills.
+   Ranking: run `.venv-tailor/bin/python rank_picks.py <id>` first. It scores each role's bullets and each project by how many of their skills (and a project's `keywords`) the posting names, with "Lambda" matching "AWS Lambda". Use it to choose: start each role with its top bullets and pick the top projects unless the posting gives a reason not to. A role or `"projects"` left out of the pick gets the ranking's top 3 bullets or top 2 projects. screen_check warns when a role's top bullet or the top project is left out. Put every bank skill the posting names first. Save the pick in `data/hand-tailored.json`.
    Set `"ref"` to the resume.json branch you build from (`main`, or an open PR branch such as a new confirmed skill).
    If Tim confirms a skill during tailoring, add it to resume.json in a PR and build from that branch.
    Summary variants: `data_engineer` (default), `data_analyst`, `bi_analytics`, `contract_work` (use for contract and part-time roles).
