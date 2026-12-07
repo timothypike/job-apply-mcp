@@ -8,7 +8,7 @@ from docx import Document
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import tailor_local, hand_tailor
+import tailor_local, hand_tailor, rank_picks
 
 # Tools often named in data postings. Used only to REPORT gaps; never added to a resume.
 COMMON_TOOLS = [
@@ -60,7 +60,7 @@ def main(jid, posting_path):
     src = m.RESUME_DATA
     posting = open(posting_path).read()
     letter = json.load(open(os.path.join(HERE, "data", "cover-letters.json"))).get(str(jid), "")
-    built = hand_tailor.build(sel, src)
+    built = hand_tailor.build(sel, src, posting)
     company = sqlite3.connect(os.path.join(HERE, "data", "jobs.db")).execute(
         "select company from jobs where id=?", (jid,)).fetchone()[0]
     folder = os.path.join(HERE, "applications", re.sub(r"[^A-Za-z0-9]+", "-", company).strip("-") + "-%d" % jid)
@@ -70,6 +70,24 @@ def main(jid, posting_path):
     bad = [b for j in built["experience"] for b in j["bullets"] if b not in bank]
     bad += [p["text"] for p in built["projects"] if p not in src.get("projects", [])]
     check(not bad, "Every bullet and project is word for word from resume.json", "; ".join(b[:50] for b in bad))
+
+    # 1b. Projects fit the posting. Source: Tim's rule (feature the projects the job description points to).
+    # WARN only: the ranking counts shared terms, and a person may have a reason to pick differently.
+    ranked = rank_picks.rank(posting, src)
+    chosen = hand_tailor.project_indices(sel, src, posting)
+    best_i, best_score, best_terms = ranked[0] if ranked else (None, 0, [])
+    check(best_score == 0 or best_i in chosen, "Resume features the project that best matches the posting",
+          "%s matches %s" % (src["projects"][best_i]["name"], ", ".join(best_terms)) if best_i is not None else "",
+          warn=True)
+    # 1c. Each role leads with the bullets the posting points to. Same source and same WARN-only reason.
+    missed = []
+    for job in built["experience"]:
+        ranked_b = rank_picks.rank_bullets(posting, src, job["role"])
+        if ranked_b and ranked_b[0][1] > 0:
+            top_text = next(j for j in src["experience"] if j["role"] == job["role"])["bullets"][ranked_b[0][0]]
+            if top_text not in job["bullets"]:
+                missed.append("%s: %s... (%s)" % (job["role"], top_text[:40], ", ".join(ranked_b[0][2])))
+    check(not missed, "Each role includes its bullet that best matches the posting", "; ".join(missed), warn=True)
     # Gap terms Tim chose to bridge in the letter ("new to me, here is the comparable skill") are the
     # employer's words, so they are masked like the company name before the claim checker runs.
     gap_notes = sel.get("gaps", {})
