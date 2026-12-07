@@ -37,7 +37,7 @@ def load_tailor():
     return mod
 
 
-def build_hand_tailored(jid, selection, resume_data):
+def build_hand_tailored(jid, selection, resume_data, posting_text_for_skills=""):
     """Convert Bedrock selection to hand-tailored.json format."""
     # bullets: {role: [index, ...]}
     bullets = {}
@@ -60,7 +60,6 @@ def build_hand_tailored(jid, selection, resume_data):
             skill_map[item.lower()] = (cat, item)
 
     # Seed skills with any that the posting names (using the same logic as screen_check rule 3)
-    posting_text_for_skills = posting_path.read_text(encoding="utf-8", errors="replace")
     import re as _re2
     def _base(s):
         return _re2.sub(r'\s*\(.*\)$', '', s)
@@ -241,7 +240,7 @@ def main():
     handoff["title"] = title
 
     # Write hand-tailored.json
-    picks = build_hand_tailored(jid, selection, m.RESUME_DATA)
+    picks = build_hand_tailored(jid, selection, m.RESUME_DATA, posting_text)
     existing_ht = {}
     if ht_path.exists():
         try:
