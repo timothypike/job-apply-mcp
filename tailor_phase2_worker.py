@@ -37,7 +37,7 @@ def load_tailor():
     return mod
 
 
-def build_hand_tailored(jid, selection, resume_data):
+def build_hand_tailored(jid, selection, resume_data, posting_text_for_skills=""):
     """Convert Bedrock selection to hand-tailored.json format."""
     # bullets: {role: [index, ...]}
     bullets = {}
@@ -60,7 +60,6 @@ def build_hand_tailored(jid, selection, resume_data):
             skill_map[item.lower()] = (cat, item)
 
     # Seed skills with any that the posting names (using the same logic as screen_check rule 3)
-    posting_text_for_skills = posting_path.read_text(encoding="utf-8", errors="replace")
     import re as _re2
     def _base(s):
         return _re2.sub(r'\s*\(.*\)$', '', s)
@@ -104,18 +103,21 @@ def build_hand_tailored(jid, selection, resume_data):
                         selected_bullets_text += " " + exp["bullets"][i]
 
     shown_numbers = _numbers(selected_bullets_text)
+    # A bank highlight that names its source role is backed when that role has chosen bullets
+    roles_shown = {r for r, idx in bullets.items() if idx}
+    role_of = {h["metric"]: h.get("role") for h in resume_data.get("impactHighlights", [])}
     valid_highlights = []
     for metric in highlights:
         metric_numbers = _numbers(metric)
         proof = metric_numbers - {"0"}  # ignore trivial zeros
-        if not proof or proof <= shown_numbers:
+        if not proof or proof <= shown_numbers or role_of.get(metric) in roles_shown:
             valid_highlights.append(metric)
     highlights = valid_highlights[:2]
-    # Fallback: if none valid, use the ones whose numbers appear in any bullet
+    # Fallback: if none valid, use the ones whose numbers appear in any bullet, or whose role is shown
     if not highlights:
         for h in resume_data.get("impactHighlights", []):
             m_nums = _numbers(h["metric"]) - {"0"}
-            if not m_nums or m_nums <= shown_numbers:
+            if not m_nums or m_nums <= shown_numbers or h.get("role") in roles_shown:
                 highlights.append(h["metric"])
                 if len(highlights) >= 2:
                     break
@@ -238,7 +240,7 @@ def main():
     handoff["title"] = title
 
     # Write hand-tailored.json
-    picks = build_hand_tailored(jid, selection, m.RESUME_DATA)
+    picks = build_hand_tailored(jid, selection, m.RESUME_DATA, posting_text)
     existing_ht = {}
     if ht_path.exists():
         try:

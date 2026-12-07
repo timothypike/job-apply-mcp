@@ -29,11 +29,13 @@ def build(sel, src):
     by_metric = {h["metric"]: h for h in src["impactHighlights"]}
     shown = " ".join(b for j in exp for b in j["bullets"])
     highlights = []
+    roles_shown = {j["role"] for j in exp if j["bullets"]}
     for metric in sel["highlights"]:
         h = by_metric[metric]
         proof = metric.split("→")[0].replace("+", "")
-        if proof not in shown:
-            raise SystemExit(f"highlight {metric} has no selected bullet behind it")
+        # Backed by a chosen bullet, or a verbatim bank highlight whose source role is on the resume.
+        if proof not in shown and h.get("role") not in roles_shown:
+            raise SystemExit(f"highlight {metric} has no selected bullet or role behind it")
         highlights.append(h)
     edu = []
     for e in src["education"]:
