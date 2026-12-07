@@ -104,18 +104,21 @@ def build_hand_tailored(jid, selection, resume_data):
                         selected_bullets_text += " " + exp["bullets"][i]
 
     shown_numbers = _numbers(selected_bullets_text)
+    # A bank highlight that names its source role is backed when that role has chosen bullets
+    roles_shown = {r for r, idx in bullets.items() if idx}
+    role_of = {h["metric"]: h.get("role") for h in resume_data.get("impactHighlights", [])}
     valid_highlights = []
     for metric in highlights:
         metric_numbers = _numbers(metric)
         proof = metric_numbers - {"0"}  # ignore trivial zeros
-        if not proof or proof <= shown_numbers:
+        if not proof or proof <= shown_numbers or role_of.get(metric) in roles_shown:
             valid_highlights.append(metric)
     highlights = valid_highlights[:2]
-    # Fallback: if none valid, use the ones whose numbers appear in any bullet
+    # Fallback: if none valid, use the ones whose numbers appear in any bullet, or whose role is shown
     if not highlights:
         for h in resume_data.get("impactHighlights", []):
             m_nums = _numbers(h["metric"]) - {"0"}
-            if not m_nums or m_nums <= shown_numbers:
+            if not m_nums or m_nums <= shown_numbers or h.get("role") in roles_shown:
                 highlights.append(h["metric"])
                 if len(highlights) >= 2:
                     break
